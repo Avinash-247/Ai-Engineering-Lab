@@ -3,6 +3,7 @@ from mcp.types import ToolAnnotations
 from typing import Annotated
 from pydantic import Field, BaseModel
 import sqlite3
+import queries as q
 
 mcp = MCPServer(
     name="rentals_api_mcp",
@@ -53,7 +54,22 @@ def service_overview(minutes: Minutes = 5) -> Overview:
     SLO breaches and worst routes first.
     Start every investigation
     """
-    pass
+    now=q.now()
+    rows=q.requests_between(now-minutes*60)
+    total=q.summarize(rows)
+
+    routes=[]
+    for route in sorted({r["route"] for r in rows}):
+        s=q.summarize([r for r in rows if r["route"]== route])
+        routes.append(RouteStatus(
+            route,
+            requests=s["requests"],
+            error_rate_pct=s["error_rate_pct"],
+            p95_ms=["p95"]
+            ))
+        
+
+    
 
 
 @mcp.resource(uri="mcp://rentals/version")
@@ -87,12 +103,38 @@ def get_all_versions_deployed_so_far() -> str | None:
     return ", ".join(str(row[0]) for row in rows)
 
 
-def when_was_latest_version_deployed():
-    pass
+@mcp.resource(uri="mcp://rentals/latestdeployment")
+def when_was_latest_version_deployed()->str|None:
+    """Returns when the latest version was deployed."""
 
+    query = """
+        SELECT version, ts
+        FROM deploys
+        ORDER BY ts DESC
+        LIMIT 1
+    """
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute(query).fetchone()
 
-def number_of_requests_between(start, end):
-    pass
+    if row:
+        return f"Version: {row[0]}, Deployed at: {row[1]}"
+
+    return None
+
+@mcp.resource(uri="mcp://rentals/requests/{start}/{end}")
+def number_of_requests_between(start, end)->int:
+    """Returns the total number of requests between start and end."""
+
+    query = """
+        SELECT COUNT(*)
+        FROM requests
+        WHERE ts BETWEEN ? AND ?
+    """
+
+    with sqlite3.connect(DB_PATH) as conn:
+        row = conn.execute(query, (start, end)).fetchone()
+
+    return row[0]
 
 
 
@@ -103,5 +145,6 @@ def healthz():
 
 
 if __name__ == "__main__":
-    #mcp.run(transport="streamable-http", host="0.0.0.0", port=9090)
-    mcp.run(transport="stdio")
+    mcp.run(transport="streamable-http", host="0.0.0.0", port=9090)
+    # mcp.run(transport="stdio")
+    # service_overview(minutes=10000000)
